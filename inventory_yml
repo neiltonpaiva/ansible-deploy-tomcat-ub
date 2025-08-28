@@ -3,19 +3,9 @@ all:
     frontend_servers:
       hosts:
         tomcat-01:
-          ansible_host: 172.16.3.54
+          ansible_host: 172.17.3.204
         tomcat-02:
-          ansible_host: 172.16.3.188
-        tomcat-03:
-          ansible_host: 172.16.3.121
-        tomcat-04:
-          ansible_host: 172.16.3.57
-        tomcat-05:
-          ansible_host: 172.16.3.254
-        tomcat-06:
-          ansible_host: 172.16.3.127
-        tomcat-07:
-          ansible_host: 172.16.3.19
+          ansible_host: 172.17.3.21
       vars:
         # Ubuntu-specific configurations
         ansible_user: ubuntu

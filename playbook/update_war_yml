@@ -1,5 +1,5 @@
 ---
-- name: "Deploy WAR Updates - Ubuntu Environment"
+- name: "Deploy WAR Updates - Ubuntu Environment (preservando custom + custom_fsw)"
   hosts: frontend_servers
   serial: "{{ deployment_batch_size | default(2) }}"  # 2 servidores Ubuntu por vez
   gather_facts: yes
@@ -51,6 +51,26 @@
           Kernel: {{ ansible_kernel }}
           Memória: {{ ansible_memtotal_mb }}MB
 
+    - name: "Verificar diretórios custom existentes"
+      shell: |
+        echo "=== Diretórios Custom Existentes ==="
+        if [ -d "{{ tomcat_home }}/webapps/custom" ]; then
+          echo "✓ custom: $(du -sh {{ tomcat_home }}/webapps/custom | cut -f1)"
+        else
+          echo "✗ custom: não existe"
+        fi
+        if [ -d "{{ tomcat_home }}/webapps/custom_fsw" ]; then
+          echo "✓ custom_fsw: $(du -sh {{ tomcat_home }}/webapps/custom_fsw | cut -f1)"
+        else
+          echo "✗ custom_fsw: não existe"
+        fi
+      become: yes
+      register: custom_dirs_check
+      
+    - name: "Log dos diretórios custom"
+      debug:
+        msg: "{{ custom_dirs_check.stdout }}"
+
     - name: "Criar diretório de backup"
       file:
         path: "{{ backup_base_dir }}/{{ deploy_date }}"
@@ -66,14 +86,15 @@
       register: tomcat_initial_status
       become: yes
 
-    - name: "Backup dos WARs atuais (Ubuntu)"
+    - name: "Backup dos WARs atuais (excluindo custom e custom_fsw)"
       shell: |
         cd {{ tomcat_home }}/webapps
         if ls *.war 1> /dev/null 2>&1; then
           tar -czf {{ backup_base_dir }}/{{ deploy_date }}/{{ inventory_hostname }}_webapps_{{ deploy_timestamp }}.tar.gz \
             --exclude=custom \
+            --exclude=custom_fsw \
             *.war
-          echo "Backup criado com $(ls *.war | wc -l) arquivos WAR"
+          echo "Backup criado com $(ls *.war | wc -l) arquivos WAR (preservando custom/custom_fsw)"
         else
           echo "Nenhum WAR encontrado para backup"
         fi
@@ -116,31 +137,40 @@
       become: yes
       when: tomcat_processes.stdout != "Nenhum processo Tomcat encontrado"
       
-    - name: "Remover WARs antigos (preservando custom)"
+    - name: "Remover WARs antigos (preservando custom e custom_fsw)"
       shell: |
         cd {{ tomcat_home }}/webapps
         
-        # Preservar custom se existir
+        # Log do que será preservado
         if [ -d "custom" ]; then
           echo "Preservando diretório custom"
         fi
+        if [ -d "custom_fsw" ]; then
+          echo "Preservando diretório custom_fsw"
+        fi
         
-        # Remover WARs
-        find . -maxdepth 1 -name "*.war" -not -path "./custom/*" -delete
+        # Remover WARs (excluindo custom e custom_fsw)
+        find . -maxdepth 1 -name "*.war" -not -path "./custom/*" -not -path "./custom_fsw/*" -delete
         
-        # Remover diretórios expandidos (exceto custom e ROOT)
-        find . -maxdepth 1 -type d -not -name "custom" -not -name "ROOT" -not -name "." -exec rm -rf {} + 2>/dev/null || true
+        # Remover diretórios expandidos (exceto custom, custom_fsw e ROOT)
+        find . -maxdepth 1 -type d \
+          -not -name "custom" \
+          -not -name "custom_fsw" \
+          -not -name "ROOT" \
+          -not -name "." \
+          -exec rm -rf {} + 2>/dev/null || true
         
-        echo "Limpeza concluída"
+        echo "Limpeza concluída (custom e custom_fsw preservados)"
       become: yes
 
     - name: "Sincronizar novos WARs do FSx (Ubuntu rsync)"
       synchronize:
         src: "{{ update_source }}/webapps/"
         dest: "{{ tomcat_home }}/webapps/"
-        delete: no  # Não deletar custom
+        delete: no  # Não deletar custom/custom_fsw
         rsync_opts:
           - "--exclude=custom"
+          - "--exclude=custom_fsw"
           - "--chown={{ tomcat_user }}:{{ tomcat_user }}"
           - "--chmod=755"
         mode: push
@@ -152,7 +182,15 @@
         cd {{ tomcat_home }}/webapps
         echo "Arquivos WAR após sincronização:"
         ls -la *.war 2>/dev/null || echo "Nenhum arquivo WAR encontrado"
-        echo "Total de arquivos: $(find . -name '*.war' | wc -l)"
+        echo "Total de WARs: $(find . -name '*.war' | wc -l)"
+        echo ""
+        echo "Diretórios preservados:"
+        if [ -d "custom" ]; then
+          echo "✓ custom: $(du -sh custom | cut -f1)"
+        fi
+        if [ -d "custom_fsw" ]; then
+          echo "✓ custom_fsw: $(du -sh custom_fsw | cut -f1)"
+        fi
       become: yes
       register: war_count
       
@@ -227,7 +265,24 @@
       register: resource_usage
       become: yes
       
-    - name: "Relatório de deploy Ubuntu"
+    - name: "Verificação final dos diretórios custom"
+      shell: |
+        cd {{ tomcat_home }}/webapps
+        echo "=== Verificação Final Custom ==="
+        if [ -d "custom" ]; then
+          echo "✓ custom preservado: $(ls custom/ | wc -l) arquivos"
+        else
+          echo "✗ custom não encontrado"
+        fi
+        if [ -d "custom_fsw" ]; then
+          echo "✓ custom_fsw preservado: $(ls custom_fsw/ | wc -l) arquivos"
+        else
+          echo "✗ custom_fsw não encontrado"
+        fi
+      become: yes
+      register: final_custom_check
+      
+    - name: "Relatório de deploy Ubuntu (com custom/custom_fsw)"
       debug:
         msg: |
           ===============================================
@@ -238,6 +293,9 @@
           Health Check: {{ 'OK' if health_check_result.status == 200 else 'ALERTA - Status: ' + (health_check_result.status | string) }}
           Backup: {{ backup_base_dir }}/{{ deploy_date }}/{{ inventory_hostname }}_webapps_{{ deploy_timestamp }}.tar.gz
           Timestamp: {{ deploy_timestamp }}
+          
+          🔒 Diretórios Preservados:
+          {{ final_custom_check.stdout }}
           
           Recursos pós-deploy:
           {{ resource_usage.stdout }}
@@ -269,7 +327,7 @@
     - name: "Log final do deploy"
       lineinfile:
         path: "{{ fsx_mount }}/logs/deploy-history.log"
-        line: "{{ ansible_date_time.iso8601 }} - WAR Deploy - {{ inventory_hostname }} - SUCCESS"
+        line: "{{ ansible_date_time.iso8601 }} - WAR Deploy - {{ inventory_hostname }} - SUCCESS - custom+custom_fsw preserved"
         create: yes
       delegate_to: localhost
       run_once: true
